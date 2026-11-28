@@ -34,6 +34,10 @@ const crypto = require('crypto');
 const PORT = Number(process.env.PORT || process.env.AGENTS_OFFICE_PORT || 7777);
 const HOST = process.env.HOST || '127.0.0.1';
 const PANEL_PASSWORD = process.env.PANEL_PASSWORD || '';
+// Painel do servidor: o Render informa sozinho o serviço e a versão; a chave da API (opcional) libera a fila de publicações
+const RENDER_API_KEY = process.env.RENDER_API_KEY || '';
+const RENDER_SERVICE_ID = process.env.RENDER_SERVICE_ID || '';
+const STARTED_AT = Date.now();
 const HOOK_TOKEN = process.env.HOOK_TOKEN || '';
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const PANEL_DETAIL = (process.env.PANEL_DETAIL || 'minimo').toLowerCase() === 'normal' ? 'normal' : 'minimo';
@@ -556,6 +560,57 @@ function sanitize(raw) {
   return out;
 }
 
+// ---------------------------------------------------------------- painel do servidor (Render)
+const evTimes = [];
+let renderCache = { t: 0, data: null, err: null };
+function renderGet(pathname) {
+  return new Promise((resolve, reject) => {
+    const r = require('https').request({ host: 'api.render.com', path: '/v1' + pathname, method: 'GET', timeout: 6000,
+      headers: { Authorization: 'Bearer ' + RENDER_API_KEY, Accept: 'application/json' } }, (res) => {
+      let b = ''; res.setEncoding('utf8'); res.on('data', (c) => { if (b.length < 200000) b += c; });
+      res.on('end', () => { if (res.statusCode !== 200) return reject(new Error('Render respondeu ' + res.statusCode)); try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
+    });
+    r.on('timeout', () => r.destroy(new Error('tempo esgotado')));
+    r.on('error', reject); r.end();
+  });
+}
+const DEPLOY_STATUS = new Set(['created', 'queued', 'build_in_progress', 'update_in_progress', 'pre_deploy_in_progress', 'live',
+  'deactivated', 'build_failed', 'update_failed', 'pre_deploy_failed', 'canceled']);
+async function renderInfo() {
+  if (!RENDER_API_KEY || !RENDER_SERVICE_ID) return null;
+  if (Date.now() - renderCache.t < 30e3) return renderCache;           // no máximo 1 consulta a cada 30 s
+  renderCache.t = Date.now();
+  try {
+    const [svc, deps] = await Promise.all([renderGet('/services/' + encodeURIComponent(RENDER_SERVICE_ID)), renderGet('/services/' + encodeURIComponent(RENDER_SERVICE_ID) + '/deploys?limit=6')]);
+    const deploys = (Array.isArray(deps) ? deps : []).map((x) => x && x.deploy).filter(Boolean).map((d) => ({
+      status: DEPLOY_STATUS.has(d.status) ? d.status : 'outro',
+      msg: clip(String((d.commit && d.commit.message) || '').split('\n')[0], 90) || null,
+      commit: d.commit && typeof d.commit.id === 'string' ? d.commit.id.slice(0, 7) : null,
+      trigger: clip(d.trigger, 30) || null,
+      created: Date.parse(d.createdAt) || null, finished: Date.parse(d.finishedAt) || null,
+    }));
+    renderCache.data = { name: clip(svc && svc.name, 60), suspended: svc && svc.suspended === 'suspended', plan: clip(svc && svc.serviceDetails && svc.serviceDetails.plan, 20), deploys };
+    renderCache.err = null;
+  } catch (e) { renderCache.err = clip(e.message, 80); }
+  return renderCache;
+}
+async function serverStatus() {
+  const now = Date.now(), m = process.memoryUsage();
+  const r = await renderInfo();
+  return {
+    up_since: STARTED_AT, now,
+    commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || null,
+    branch: clip(process.env.RENDER_GIT_BRANCH, 40) || null,
+    on_render: !!process.env.RENDER || !!RENDER_SERVICE_ID,
+    mem_mb: Math.round(m.rss / 1048576),
+    live_clients: clients.size,
+    events_min: evTimes.filter((t) => now - t < 60e3).length,
+    agents: agents.size,
+    working: [...agents.values()].filter((a) => a.status === 'trabalhando' || a.status === 'delegando').length,
+    render: r ? (r.data ? Object.assign({ checked: r.t }, r.data) : { error: r.err || 'sem dados ainda', checked: r.t }) : { disabled: true },
+  };
+}
+
 // ---------------------------------------------------------------- SSE
 const clients = new Set();
 function broadcast(type, data) {
@@ -682,6 +737,7 @@ const server = http.createServer(async (req, res) => {
       const ev = sanitize(raw);
       if (!ev) return send(req, res, 400, 'evento inválido');
       applyEvent(ev);
+      evTimes.push(Date.now()); if (evTimes.length > 2000) evTimes.splice(0, evTimes.length - 2000);
       return json(req, res, 200, { ok: true });
     }
 
@@ -731,6 +787,7 @@ const server = http.createServer(async (req, res) => {
         Object.assign({ 'Cache-Control': 'private, max-age=604800', Vary: 'Accept-Encoding' }, gz ? { 'Content-Encoding': 'gzip' } : {}));
     }
     if (p === '/state' && req.method === 'GET') return json(req, res, 200, snapshot());
+    if (p === '/servidor' && req.method === 'GET') return json(req, res, 200, await serverStatus());
     if (p === '/history' && req.method === 'GET') {
       const since = Math.max(Number(url.searchParams.get('since')) || 0, Date.now() - 36 * 3600e3);
       return json(req, res, 200, visits.filter((v) => v.t >= since).map(({ room, role, tag, kind, t }) => ({ room, role, tag, kind, t })));

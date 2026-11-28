@@ -33,6 +33,15 @@ O painel abre em **3D** (WebGL, com a biblioteca three.js, licença MIT, em `pub
 
 O hook lê o seu pedido **no próprio computador** e manda **só o nome da sala** do assunto (ex.: "Copy", "Tráfego"); o texto do pedido nunca sai do PC. O agente fica nessa sala enquanto trabalha, mesmo usando Bash, Read ou Edit. Ferramentas de serviços (Gmail, Canva, anúncios…) puxam para a sala do serviço. Pedido sem assunto claro vai para **Operações**. As palavras de cada assunto estão em `TOPICS`, no `hook.js`.
 
+## Painel do servidor (Render)
+
+Ao lado do quadro de uso, no 3D (telas largas), aparece o cartão **Servidor (Render)**:
+- há quanto tempo o servidor está acordado, a versão publicada (o Render informa sozinho), agentes trabalhando, eventos por minuto, telas ao vivo e memória;
+- **fila de publicações** (na fila, construindo, publicando, no ar, falhou) com a mensagem de cada versão — esta parte precisa da chave da API do Render:
+  1. Render → foto do perfil → **Account Settings → API Keys → Create API Key** (nome: `agentes-office`).
+  2. Render → serviço `agentes-office` → **Environment → Add Environment Variable**: `RENDER_API_KEY` = a chave → **Save** (o serviço reinicia).
+  A chave fica só nas variáveis do Render; o servidor só faz leituras (GET), no máximo uma a cada 30 s, e nunca a envia ao navegador. Atenção: chaves do Render dão acesso à conta inteira — se um dia vazar, apague em API Keys.
+
 ## Nomes dos agentes
 
 Cada agente aparece com a **função** da sala onde está trabalhando (Desenvolvedor, Copywriter, Gestor de Tráfego, Vendedor…) e uma frase do que está fazendo (editando arquivo, rodando comando, pesquisando na web, usando canva…). Subagentes usam o tipo informado pelo Claude Code (Explorador, Planejador, Assistente geral). O código curto (`#6abf`) diferencia sessões. As funções ficam nos mapas `ROLE` e `SUBROLE` do `server.js`.

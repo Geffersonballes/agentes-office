@@ -431,3 +431,13 @@ test('3D: three.js e office3d.js exigem login e vêm comprimidos', async () => {
   assert.strictEqual(h.status, 200);
   assert.ok(h.body.includes('topicOf') && !h.body.includes(TOKEN));
 });
+
+test('/servidor: exige login e mostra o estado do servidor sem expor a chave', async () => {
+  assert.strictEqual((await req('GET', '/servidor')).status, 401);
+  const cookie = await login();
+  const r = await req('GET', '/servidor', { headers: { Cookie: cookie } });
+  assert.strictEqual(r.status, 200);
+  const d = JSON.parse(r.body);
+  assert.ok(d.up_since > 0 && typeof d.mem_mb === 'number' && typeof d.events_min === 'number');
+  assert.deepStrictEqual(d.render, { disabled: true });            // sem RENDER_API_KEY: fila desligada
+});

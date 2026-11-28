@@ -1188,7 +1188,56 @@
     const h = document.getElementById('hint'); if (h) h.textContent = 'Arraste para girar · dois dedos (ou botão direito) movem · pinça/roda dá zoom · toque numa sala · duplo toque volta';
     return true;
   }
+  // ================================================================ painel do servidor (Render), ao lado do quadro de uso
+  const SRV_ST = {
+    created: ['na fila', '#e3b341'], queued: ['na fila', '#e3b341'], build_in_progress: ['construindo', '#4f8cff'],
+    update_in_progress: ['publicando', '#4f8cff'], pre_deploy_in_progress: ['preparando', '#4f8cff'], live: ['no ar', '#3fb950'],
+    deactivated: ['substituída', '#8b949e'], build_failed: ['falhou', '#ff7b72'], update_failed: ['falhou', '#ff7b72'],
+    pre_deploy_failed: ['falhou', '#ff7b72'], canceled: ['cancelada', '#8b949e'], outro: ['—', '#8b949e'],
+  };
+  let srvEl = null, srvData = null;
+  const ago = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); return m < 1 ? 'menos de 1 min' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
+  function renderSrv() {
+    if (!srvEl) return;
+    const d = srvData;
+    srvEl.replaceChildren();
+    const head = el('div', 'sv-head'); const dot = el('i', 'sv-dot');
+    const busy = d && d.render && d.render.deploys && d.render.deploys.some((x) => /in_progress|queued|created/.test(x.status));
+    dot.style.background = !d ? '#8b949e' : busy ? '#4f8cff' : '#3fb950';
+    head.append(dot, el('b', null, 'Servidor (Render)'));
+    srvEl.append(head);
+    if (!d) { srvEl.append(el('div', 'sv-muted', 'consultando…')); return; }
+    srvEl.append(el('div', 'sv-row', `No ar há ${ago(d.now - d.up_since)} · acordou às ${hm(d.up_since)}`));
+    if (d.commit) srvEl.append(el('div', 'sv-row', `Versão ${d.commit}${d.branch ? ' (' + d.branch + ')' : ''}`));
+    srvEl.append(el('div', 'sv-row', `${d.working} trabalhando · ${d.events_min} eventos/min · ${d.live_clients} tela(s) · ${d.mem_mb} MB`));
+    srvEl.append(el('div', 'sv-sub', 'Fila de publicações'));
+    const r = d.render || {};
+    if (r.disabled) srvEl.append(el('div', 'sv-muted', 'Desligada: falta a chave da API do Render (RENDER_API_KEY). Veja o LEIA-ME.'));
+    else if (r.error) srvEl.append(el('div', 'sv-muted', 'Render não respondeu: ' + r.error));
+    else {
+      if (r.suspended) srvEl.append(el('div', 'sv-row', '⚠ serviço suspenso no Render'));
+      (r.deploys || []).slice(0, 4).forEach((x) => {
+        const st = SRV_ST[x.status] || SRV_ST.outro;
+        const row = el('div', 'sv-dep');
+        const chip = el('span', 'sv-chip', st[0]); chip.style.background = st[1] + '26'; chip.style.color = st[1];
+        row.append(chip, el('span', 'sv-msg', x.msg || x.commit || x.trigger || 'publicação'), el('span', 'sv-t', x.created ? hm(x.created) : ''));
+        srvEl.append(row);
+      });
+      if (!(r.deploys || []).length) srvEl.append(el('div', 'sv-muted', 'nenhuma publicação recente'));
+      if (r.plan === 'free') srvEl.append(el('div', 'sv-muted', 'Plano grátis: dorme após 15 min sem uso.'));
+    }
+  }
+  function pollSrv() {
+    fetch('/servidor', { credentials: 'same-origin', cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) { srvData = d; renderSrv(); } }).catch(() => {}).then(() => setTimeout(pollSrv, 20000));
+  }
   const is3D = start3D();
+  if (is3D) {
+    srvEl = el('div', null); srvEl.id = 'srv3d';
+    document.getElementById('stage').append(srvEl);
+    renderSrv(); pollSrv();
+    setInterval(renderSrv, 30000);          // atualiza o "há X min"
+  }
   if (modeBtn) { modeBtn.textContent = is3D ? 'Ver em 2D' : 'Ver em 3D'; modeBtn.href = is3D ? '/?modo-2d' : '/'; if (!is3D && QS.has('modo-2d') === false) modeBtn.hidden = true; }
   let lastRooms = ROOMS.join('|');
   setInterval(() => { if (O3 && ROOMS.join('|') !== lastRooms) { lastRooms = ROOMS.join('|'); O3.rebuild(ROOMS); } }, 2000);
