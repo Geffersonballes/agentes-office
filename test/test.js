@@ -441,3 +441,30 @@ test('/servidor: exige login e mostra o estado do servidor sem expor a chave', a
   assert.ok(d.up_since > 0 && typeof d.mem_mb === 'number' && typeof d.events_min === 'number');
   assert.deepStrictEqual(d.render, { disabled: true });            // sem RENDER_API_KEY: fila desligada
 });
+
+test('processos: o hook acha docs/processos.md, o servidor guarda e o painel lê (com login)', async () => {
+  const { processosFromCwd } = require(path.join(ROOT, 'hook.js'));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-proc-'));
+  const proj = path.join(base, 'meu-projeto');
+  fs.mkdirSync(path.join(proj, 'docs'), { recursive: true }); fs.mkdirSync(path.join(proj, '.git'));
+  fs.writeFileSync(path.join(proj, '.git', 'HEAD'), 'ref: refs/heads/claude/entrega-1\n');
+  fs.writeFileSync(path.join(proj, 'docs', 'processos.md'), '## Checklist da entrega atual\n- [x] Briefing aprovado — 2026-11-28\n- [ ] Copy revisada\n## Fluxo atual (resumo)\n✓ Briefing → ▶ Copy → Publicação\n');
+  fs.writeFileSync(path.join(proj, 'docs', 'mural-de-mudancas.md'), '## 2026-11-28 — Trava do mural\nToda mudança precisa de entrada.\n');
+  // a sessão roda na pasta de cima (como na nuvem): acha nas subpastas
+  const out = processosFromCwd(base, 'sess-proc');
+  assert.strictEqual(out.length, 1);
+  const b = JSON.parse(out[0]);
+  assert.strictEqual(b.projeto, 'meu-projeto'); assert.strictEqual(b.ramo, 'claude/entrega-1');
+  assert.ok(b.processos.includes('Briefing aprovado') && b.mural.includes('Trava do mural'));
+  assert.strictEqual(processosFromCwd(base, 'sess-proc').length, 0);          // sem mudança: não reenvia
+  assert.strictEqual((await req('POST', '/processos', { headers: { 'Content-Type': 'application/json' }, body: out[0] })).status, 401);
+  assert.strictEqual((await req('POST', '/processos', { headers: auth, body: out[0] })).status, 200);
+  assert.strictEqual((await req('POST', '/processos', { headers: auth, body: JSON.stringify({ projeto: '../x<script>', processos: 'a' }) })).status, 400);
+  assert.strictEqual((await req('GET', '/processos')).status, 401);
+  const cookie = await login();
+  const list = JSON.parse((await req('GET', '/processos', { headers: { Cookie: cookie } })).body);
+  const it = list.find((x) => x.projeto === 'meu-projeto');
+  assert.ok(it && it.ramo === 'claude/entrega-1' && it.processos.includes('- [ ] Copy revisada'));
+  assert.strictEqual((await req('GET', '/processos.js', { headers: { Cookie: cookie } })).status, 200);
+  fs.rmSync(base, { recursive: true, force: true });
+});

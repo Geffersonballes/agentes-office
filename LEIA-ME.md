@@ -33,6 +33,15 @@ O painel abre em **3D** (WebGL, com a biblioteca three.js, licença MIT, em `pub
 
 O hook lê o seu pedido **no próprio computador** e manda **só o nome da sala** do assunto (ex.: "Copy", "Tráfego"); o texto do pedido nunca sai do PC. O agente fica nessa sala enquanto trabalha, mesmo usando Bash, Read ou Edit. Ferramentas de serviços (Gmail, Canva, anúncios…) puxam para a sala do serviço. Pedido sem assunto claro vai para **Operações**. As palavras de cada assunto estão em `TOPICS`, no `hook.js`.
 
+## Menu Processos (agentes gestores de processos)
+
+No topo do painel, **Processos** junta num lugar só todos os projetos que têm um agente gestor de processos:
+- à esquerda, um cartão por projeto/ramo: agente da sessão ao vivo, status, barra do checklist e desvios;
+- à direita: fluxo (✓ feito, ▶ atual), indicadores, **checklist da entrega atual**, propostas, auditoria, regras vigentes e o mural de mudanças.
+
+De onde vem: o hook procura `docs/processos.md` (e `docs/mural-de-mudancas.md`) na pasta da sessão, nas pastas acima e nas subpastas, e manda ao painel quando o arquivo muda (e a cada 15 min, para não sumir quando o servidor reinicia). O formato que o painel lê está no prompt `docs/prompt-gestor-de-processos.md`: seções `## Checklist da entrega atual` (itens `- [ ]` / `- [x] item — AAAA-MM-DD`), `## Fluxo atual (resumo)`, `## Regras vigentes`, `## Auditoria`, `## Indicadores` e `## Propostas`.
+Para não enviar: `"processos": false` em `~/.agentes-office.json`.
+
 ## Painel do servidor (Render)
 
 Ao lado do quadro de uso, no 3D (telas largas), aparece o cartão **Servidor (Render)**:

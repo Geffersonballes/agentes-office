@@ -560,6 +560,27 @@ function sanitize(raw) {
   return out;
 }
 
+// ---------------------------------------------------------------- processos (agentes gestores de processos)
+// Cada projeto manda o seu docs/processos.md e o mural; guardamos o último de cada projeto + ramo.
+const processos = new Map();
+const cleanText = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, n) : '');
+function applyProcessos(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  const projeto = clip(raw.projeto, 80), ramo = clip(raw.ramo, 120) || '';
+  if (!projeto || !/^[\w .@+-]{1,80}$/.test(projeto)) return false;
+  const key = projeto + '|' + ramo;
+  processos.set(key, { projeto, ramo, session_id: cleanId(raw.session_id) || null, t: Date.now(),
+    mtime: num(raw.mtime, 1e14) || null, processos: cleanText(raw.processos, 60000), mural: cleanText(raw.mural, 16000) });
+  if (processos.size > 60) { const old = [...processos.entries()].sort((a, b) => a[1].t - b[1].t)[0]; processos.delete(old[0]); }
+  return true;
+}
+function processosList() {
+  return [...processos.values()].sort((a, b) => b.t - a.t).map((p) => {
+    const a = p.session_id && agents.get(p.session_id);
+    return Object.assign({}, p, { agente: a ? { name: labelOf(a), role: roleOf(a), status: a.status, room: a.room, action: actionOf(a) } : null });
+  });
+}
+
 // ---------------------------------------------------------------- painel do servidor (Render)
 const evTimes = [];
 let renderCache = { t: 0, data: null, err: null };
@@ -660,6 +681,7 @@ function runDemo() {
 const INDEX = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
 const APPJS = fs.readFileSync(path.join(__dirname, 'public', 'app.js'));
 const OFFICE3D = fs.readFileSync(path.join(__dirname, 'public', 'office3d.js'));
+const PROCJS = fs.readFileSync(path.join(__dirname, 'public', 'processos.js'));
 const NUVEM_HOOK = fs.readFileSync(path.join(__dirname, 'nuvem-hook.js'));
 // Modelos 3D (CC0) e o carregador do three.js: lidos e comprimidos uma vez ao iniciar
 const gzip = (b) => require('zlib').gzipSync(b, { level: 9 });
@@ -699,6 +721,20 @@ const server = http.createServer(async (req, res) => {
     if (p === '/healthz') return send(req, res, 200, 'ok');
 
     // ---- hook
+    if (p === '/processos' && req.method === 'POST') {
+      if (!limitEvent(ip)) return send(req, res, 429, 'muitas requisições', null, { 'Retry-After': '60' });
+      if (AUTH_HOOK) {
+        const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+        if (!m || !safeEqual(m[1].trim(), HOOK_TOKEN)) { req.resume(); return send(req, res, 401, 'não autorizado', null, { 'WWW-Authenticate': 'Bearer' }); }
+      }
+      let body;
+      try { body = await readBody(req, 128 * 1024); } catch (e) { return send(req, res, 413, 'corpo grande demais', null, { Connection: 'close' }); }
+      let raw; try { raw = JSON.parse(body); } catch { return send(req, res, 400, 'json inválido'); }
+      if (!applyProcessos(raw)) return send(req, res, 400, 'registro inválido');
+      broadcast('processos', { t: Date.now() });
+      return json(req, res, 200, { ok: true });
+    }
+
     // hook das sessões na nuvem (sem segredos dentro); exige o token do hook, que o proxy da nuvem injeta
     if (p === '/nuvem-hook.js' && req.method === 'GET') {
       if (AUTH_HOOK) {
@@ -788,6 +824,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/state' && req.method === 'GET') return json(req, res, 200, snapshot());
     if (p === '/servidor' && req.method === 'GET') return json(req, res, 200, await serverStatus());
+    if (p === '/processos' && req.method === 'GET') return json(req, res, 200, processosList());
+    if (p === '/processos.js' && req.method === 'GET') return send(req, res, 200, PROCJS, 'text/javascript; charset=utf-8');
     if (p === '/history' && req.method === 'GET') {
       const since = Math.max(Number(url.searchParams.get('since')) || 0, Date.now() - 36 * 3600e3);
       return json(req, res, 200, visits.filter((v) => v.t >= since).map(({ room, role, tag, kind, t }) => ({ room, role, tag, kind, t })));

@@ -33,6 +33,8 @@ function loadConfig() {
     detalhe: String(process.env.AGENTES_OFFICE_DETALHE || cfg.detalhe || 'minimo').toLowerCase() === 'normal' ? 'normal' : 'minimo',
     envio: String(process.env.AGENTES_OFFICE_ENVIO || cfg.envio || 'direto') === 'segundo_plano' ? 'segundo_plano' : 'direto',
     log: process.env.AGENTES_OFFICE_LOG === '1' || cfg.log === true,
+    // registro de processos (docs/processos.md dos projetos): ligado, a não ser que a configuração diga "processos": false
+    processos: process.env.AGENTES_OFFICE_PROCESSOS !== '0' && cfg.processos !== false,
   };
 }
 
@@ -135,6 +137,43 @@ function usageFromTranscript(file) {
   } catch { return null; }
 }
 
+/**
+ * Registro de processos dos projetos (agente gestor-de-processos): procura docs/processos.md na pasta da sessão,
+ * nas pastas acima e nas subpastas (sessões na nuvem trabalham com vários repositórios), e devolve o que enviar.
+ * Só manda quando o arquivo mudou ou a cada 15 min (para o painel não esquecer quando o servidor reinicia).
+ */
+function processosFromCwd(cwd, sessionId) {
+  try {
+    const fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
+    if (!cwd || !fs.existsSync(cwd)) return [];
+    const roots = [], seen = new Set();
+    const add = (d) => { const f = path.join(d, 'docs', 'processos.md'); if (!seen.has(d) && fs.existsSync(f)) { seen.add(d); roots.push(d); } };
+    let d = cwd;
+    for (let k = 0; k < 5; k++) { add(d); const up = path.dirname(d); if (up === d) break; d = up; }
+    try { fs.readdirSync(cwd, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).slice(0, 30).forEach((e) => add(path.join(cwd, e.name))); } catch { /* sem subpastas */ }
+    const out = [], now = Date.now();
+    const stFile = path.join(os.tmpdir(), 'agentes-office-processos.json');
+    let st = {}; try { st = JSON.parse(fs.readFileSync(stFile, 'utf8')) || {}; } catch { /* primeira vez */ }
+    const readCap = (f, max, tail) => {
+      try { const b = fs.readFileSync(f); return (b.length <= max ? b : tail ? b.slice(b.length - max) : b.slice(0, max)).toString('utf8'); } catch { return ''; }
+    };
+    for (const root of roots.slice(0, 8)) {
+      const pf = path.join(root, 'docs', 'processos.md'), mf = path.join(root, 'docs', 'mural-de-mudancas.md');
+      const m1 = fs.statSync(pf).mtimeMs, m2 = fs.existsSync(mf) ? fs.statSync(mf).mtimeMs : 0;
+      let ramo = '';
+      try { const h = fs.readFileSync(path.join(root, '.git', 'HEAD'), 'utf8').trim(); ramo = h.startsWith('ref: refs/heads/') ? h.slice(16) : h.slice(0, 7); } catch { /* sem git */ }
+      const key = crypto.createHash('sha1').update(root + '|' + ramo).digest('hex').slice(0, 16), sig = m1 + ':' + m2;
+      const prev = st[key];
+      if (prev && prev.sig === sig && now - prev.t < 15 * 60e3) continue;
+      st[key] = { sig, t: now };
+      out.push(JSON.stringify({ session_id: sessionId, projeto: path.basename(root), ramo, mtime: Math.max(m1, m2),
+        processos: readCap(pf, 60000, false), mural: readCap(mf, 16000, true) }));
+    }
+    try { fs.writeFileSync(stFile, JSON.stringify(st)); } catch { /* sem cache */ }
+    return out;
+  } catch { return []; }
+}
+
 const short = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : undefined);
 const base = (p) => (typeof p === 'string' ? p.split(/[\\/]/).filter(Boolean).pop() : undefined);
 
@@ -178,14 +217,13 @@ function post(pathname, body, cfg, timeoutMs, cb) {
   } catch (e) { cb('erro ' + e.message); }
 }
 
-function send(payloadJson, cfg, timeoutMs, done, usageJson) {
-  if (usageJson) {
-    // dois envios em paralelo: o evento e os números de uso
-    let n = 2; const both = () => { if (--n === 0) done(); };
-    post('/usage', usageJson, cfg, timeoutMs, both);
-    return sendEvent(payloadJson, cfg, timeoutMs, both);
-  }
-  return sendEvent(payloadJson, cfg, timeoutMs, done);
+function send(payloadJson, cfg, timeoutMs, done, usageJson, extras) {
+  // envios em paralelo: o evento, os números de uso e o registro de processos
+  const list = (extras || []).slice();
+  if (usageJson) list.push(['/usage', usageJson]);
+  let n = list.length + 1; const all = () => { if (--n === 0) done(); };
+  list.forEach((x) => post(x[0], x[1], cfg, timeoutMs, all));
+  return sendEvent(payloadJson, cfg, timeoutMs, all);
 }
 function sendEvent(payloadJson, cfg, timeoutMs, done) {
   const t0 = Date.now();
@@ -225,7 +263,7 @@ function main() {
   process.stdin.on('data', (c) => { size += c.length; if (size <= 2 * 1024 * 1024) chunks.push(c); });
   process.stdin.on('error', quit);
   process.stdin.on('end', () => {
-    let input, cfg, payload, usage = null;
+    let input, cfg, payload, usage = null, extras = [];
     try {
       input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (!input || !input.hook_event_name) return quit();
@@ -235,9 +273,12 @@ function main() {
         const u = usageFromTranscript(input.transcript_path);
         if (u) usage = JSON.stringify(Object.assign({ session_id: input.session_id, source: 'hook' }, u));
       }
+      if (cfg.processos && /^(SessionStart|UserPromptSubmit|Stop)$/.test(input.hook_event_name) && input.session_id) {
+        extras = processosFromCwd(input.cwd, input.session_id).map((b) => ['/processos', b]);
+      }
     } catch { return quit(); }
 
-    if (cfg.envio === 'direto') return send(payload, cfg, DIRECT_TIMEOUT_MS, quit, usage);
+    if (cfg.envio === 'direto') return send(payload, cfg, DIRECT_TIMEOUT_MS, quit, usage, extras);
 
     try {
       const c = require('child_process').spawn(process.execPath, [__filename, '--enviar'], {
@@ -252,4 +293,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { buildPayload, loadConfig, topicOf, usageFromTranscript, TOPICS };
+module.exports = { buildPayload, loadConfig, topicOf, usageFromTranscript, processosFromCwd, TOPICS };
