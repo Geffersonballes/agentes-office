@@ -158,7 +158,7 @@ function diagnostico() {
   console.log(`${ok(true)} Node ${process.version} em ${process.platform}`);
   const cfg = readJson(CONFIG, null);
   console.log(`${ok(!!cfg)} Configuração ${CONFIG}${cfg ? '' : ' NÃO encontrada (rode node install.js)'}`);
-  if (cfg) console.log(`      url=${cfg.url}  detalhe=${cfg.detalhe}  envio=${cfg.envio || 'direto'}  token=${cfg.token ? 'presente (' + cfg.token.length + ' caracteres)' : 'AUSENTE'}`);
+  if (cfg) console.log(`      url=${cfg.url}  detalhe=${cfg.detalhe}  envio=${cfg.envio || 'segundo_plano'}  token=${cfg.token ? 'presente (' + cfg.token.length + ' caracteres)' : 'AUSENTE'}`);
   console.log(`${ok(fs.existsSync(HOOK))} hook.js em ${HOOK}`);
   const st = readJson(SETTINGS, {});
   const missing = [];
@@ -181,15 +181,19 @@ function diagnostico() {
   const before = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').length : 0;
   const sid = 'diagnostico-' + Date.now().toString(36);
   const t0 = Date.now();
+  // usa o mesmo modo de envio da configuração; em "segundo_plano" o filho herda o diário ligado
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sid }),
-    env: Object.assign({}, process.env, { AGENTES_OFFICE_LOG: '1', AGENTES_OFFICE_ENVIO: 'direto' }), encoding: 'utf8', timeout: 10000 });
+    env: Object.assign({}, process.env, { AGENTES_OFFICE_LOG: '1' }), encoding: 'utf8', timeout: 10000 });
   const ms = Date.now() - t0;
-  const line = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(before).trim().split(/\r?\n/).pop() : '';
   console.log(`${ok(r.status === 0 && !r.stdout && !r.stderr)} hook.js terminou em ${ms} ms, código ${r.status}${r.stdout || r.stderr ? ', imprimiu algo (não devia)' : ''}`);
+  const readLine = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(before).trim().split(/\r?\n/).pop() : '');
+  let line = readLine();
+  // o envio em segundo plano termina depois do hook: espera o diário por até 8 s
+  for (let i = 0; !line && i < 40; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); line = readLine(); }
   const good = /-> 200/.test(line || '');
   console.log(`${ok(good)} Envio ao servidor: ${line || 'sem resposta registrada'}`);
   if (good) {
-    spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionEnd', session_id: sid }), env: Object.assign({}, process.env, { AGENTES_OFFICE_ENVIO: 'direto' }), timeout: 10000 });
+    spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionEnd', session_id: sid }), env: process.env, timeout: 10000 });
     console.log('\nTudo certo do lado do PC. Se o painel não mostra seus agentes, feche e abra de novo o Claude Code.');
   } else if (/401/.test(line || '')) console.log('\nToken recusado: rode "node install.js" e cole o token de novo.');
   else if (/tempo esgotado/.test(line || '')) console.log('\nO servidor demorou (talvez estivesse dormindo). Rode o diagnóstico de novo em 1 minuto.');

@@ -8,7 +8,7 @@
  *
  * Configuração (opcional) em ~/.agentes-office.json:
  *   { "url": "https://agentes.exemplo.com.br", "token": "...", "detalhe": "minimo" | "normal",
- *     "envio": "direto" (padrão) | "segundo_plano", "log": false }
+ *     "envio": "segundo_plano" (padrão) | "direto", "log": false }
  * Variáveis que sobrescrevem: AGENTES_OFFICE_URL, AGENTES_OFFICE_TOKEN, AGENTES_OFFICE_DETALHE,
  * AGENTES_OFFICE_CONFIG (caminho de outro arquivo de configuração).
  * Sem configuração, envia para http://127.0.0.1:7777 (modo local, como antes).
@@ -16,7 +16,9 @@
 
 const quit = () => { try { process.exit(0); } catch { /* nada */ } };
 
-// "direto" (padrão): envia e espera no máximo ~1,3 s. "segundo_plano": um processo filho envia.
+// "segundo_plano" (padrão): um processo filho envia (até ~4 s) e o hook termina na hora.
+// "direto": envia e espera no máximo ~1,3 s; perde eventos quando a conexão com o servidor é lenta
+// (do PC até o Render, uma conexão nova leva 1,5 a 2 s).
 const DIRECT_TIMEOUT_MS = 1300;
 const CHILD_TIMEOUT_MS = 4000;
 
@@ -31,7 +33,7 @@ function loadConfig() {
     url: String(process.env.AGENTES_OFFICE_URL || cfg.url || 'http://127.0.0.1:7777').replace(/\/+$/, ''),
     token: String(process.env.AGENTES_OFFICE_TOKEN || cfg.token || ''),
     detalhe: String(process.env.AGENTES_OFFICE_DETALHE || cfg.detalhe || 'minimo').toLowerCase() === 'normal' ? 'normal' : 'minimo',
-    envio: String(process.env.AGENTES_OFFICE_ENVIO || cfg.envio || 'direto') === 'segundo_plano' ? 'segundo_plano' : 'direto',
+    envio: String(process.env.AGENTES_OFFICE_ENVIO || cfg.envio || 'segundo_plano') === 'direto' ? 'direto' : 'segundo_plano',
     log: process.env.AGENTES_OFFICE_LOG === '1' || cfg.log === true,
     // registro de processos (docs/processos.md dos projetos): ligado, a não ser que a configuração diga "processos": false
     processos: process.env.AGENTES_OFFICE_PROCESSOS !== '0' && cfg.processos !== false,
@@ -255,7 +257,13 @@ function main() {
   if (child) {
     const payload = Buffer.from(process.env.AO_PAYLOAD || '', 'base64').toString('utf8');
     if (!payload) return quit();
-    return send(payload, loadConfig(), CHILD_TIMEOUT_MS, quit, process.env.AO_USAGE ? Buffer.from(process.env.AO_USAGE, 'base64').toString('utf8') : null);
+    let extras = [];
+    const ef = process.env.AO_EXTRAS_FILE;
+    if (ef) {
+      try { const x = JSON.parse(require('fs').readFileSync(ef, 'utf8')); if (Array.isArray(x)) extras = x; } catch { /* sem processos desta vez */ }
+      try { require('fs').unlinkSync(ef); } catch { /* nada */ }
+    }
+    return send(payload, loadConfig(), CHILD_TIMEOUT_MS, quit, process.env.AO_USAGE ? Buffer.from(process.env.AO_USAGE, 'base64').toString('utf8') : null, extras);
   }
 
   if (process.stdin.isTTY) return quit();
@@ -281,9 +289,17 @@ function main() {
     if (cfg.envio === 'direto') return send(payload, cfg, DIRECT_TIMEOUT_MS, quit, usage, extras);
 
     try {
+      // o registro de processos pode ser grande demais para uma variável de ambiente: vai num arquivo temporário
+      let extrasFile = null;
+      if (extras.length) {
+        try {
+          extrasFile = require('path').join(require('os').tmpdir(), 'agentes-office-' + process.pid + '-' + Date.now().toString(36) + '.json');
+          require('fs').writeFileSync(extrasFile, JSON.stringify(extras), { mode: 0o600 });
+        } catch { extrasFile = null; }
+      }
       const c = require('child_process').spawn(process.execPath, [__filename, '--enviar'], {
         detached: true, stdio: 'ignore', windowsHide: true,
-        env: Object.assign({}, process.env, { AO_PAYLOAD: Buffer.from(payload).toString('base64') }, usage ? { AO_USAGE: Buffer.from(usage).toString('base64') } : {}),
+        env: Object.assign({}, process.env, { AO_PAYLOAD: Buffer.from(payload).toString('base64') }, usage ? { AO_USAGE: Buffer.from(usage).toString('base64') } : {}, extrasFile ? { AO_EXTRAS_FILE: extrasFile } : {}),
       });
       c.on('error', quit);
       c.unref();

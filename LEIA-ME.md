@@ -79,9 +79,11 @@ Observações: a Anthropic não tem limite diário (só 5 horas e semanal); os l
 
 ## O hook nunca atrapalha o Claude Code
 
-O `hook.js` envia o evento e espera no máximo ~1,3 s (trava de segurança de 1,5 s). Sempre sai com código 0 e nunca imprime nada. Se o servidor estiver fora do ar, o evento simplesmente se perde.
+O `hook.js` passa o evento para um processo filho, que envia em segundo plano (até ~4 s), e termina na hora. Sempre sai com código 0 e nunca imprime nada. Se o servidor estiver fora do ar, o evento simplesmente se perde.
 
-Opcional no `~/.agentes-office.json`: `"envio": "segundo_plano"` (o envio sai de um processo filho e o hook termina na hora) e `"log": true` (grava em `~/.agentes-office.log` só horário, evento, ferramenta e resultado; nunca conteúdo).
+Por que segundo plano: do PC até o Render, uma conexão nova leva de 1,5 a 2 s. No modo antigo (o hook esperava no máximo 1,3 s) quase todo evento do PC se perdia.
+
+Opcional no `~/.agentes-office.json`: `"envio": "direto"` (o próprio hook envia e espera no máximo ~1,3 s; só vale para servidor no mesmo PC ou bem perto) e `"log": true` (grava em `~/.agentes-office.log` só horário, evento, ferramenta e resultado; nunca conteúdo).
 
 ## Não aparece nada no painel?
 

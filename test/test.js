@@ -468,3 +468,25 @@ test('processos: o hook acha docs/processos.md, o servidor guarda e o painel lê
   assert.strictEqual((await req('GET', '/processos.js', { headers: { Cookie: cookie } })).status, 200);
   fs.rmSync(base, { recursive: true, force: true });
 });
+
+test('hook: envio em segundo plano é o padrão, sai na hora e leva evento e processos', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ao-bg-'));
+  const cfg = path.join(dir, 'cfg.json');
+  fs.writeFileSync(cfg, JSON.stringify({ url: 'http://127.0.0.1:' + PORT, token: TOKEN }));   // sem "envio": usa o padrão
+  const { loadConfig } = require(path.join(ROOT, 'hook.js'));
+  const prev = process.env.AGENTES_OFFICE_CONFIG; process.env.AGENTES_OFFICE_CONFIG = cfg;
+  try { assert.strictEqual(loadConfig().envio, 'segundo_plano'); } finally { if (prev === undefined) delete process.env.AGENTES_OFFICE_CONFIG; else process.env.AGENTES_OFFICE_CONFIG = prev; }
+  const proj = path.join(dir, 'projeto-bg');
+  fs.mkdirSync(path.join(proj, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(proj, 'docs', 'processos.md'), '## Checklist da entrega atual\n- [ ] Item do segundo plano ' + Date.now() + '\n');
+  const input = JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'hook-bg-1', cwd: proj, prompt: 'oi' });
+  const r = runHook(input, { AGENTES_OFFICE_CONFIG: cfg });
+  assert.strictEqual(r.status, 0); assert.strictEqual(r.out, '');
+  assert.ok(r.ms < 1000, 'o hook não espera o envio (levou ' + r.ms + ' ms)');
+  await new Promise((res) => setTimeout(res, 2500));
+  const cookie = await login();
+  assert.match((await req('GET', '/state', { headers: { Cookie: cookie } })).body, /hook-bg-1/);
+  const list = JSON.parse((await req('GET', '/processos', { headers: { Cookie: cookie } })).body);
+  assert.ok(list.some((x) => x.projeto === 'projeto-bg' && x.processos.includes('Item do segundo plano')));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
